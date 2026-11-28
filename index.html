@@ -1013,27 +1013,54 @@ async function loadReglasCuentas(){
   S.reglasCuentas = await loadAllRows("reglas_cuentas", null, true);
 }
 async function loadAllRows(table, id, global){
-  var pageSize=1000;
-  function q(){ var b=sb.from(table).select("*",{count:"exact"}); return global?b:b.eq("empresa_id",id); }
-  function qPage(){ var b=sb.from(table).select("*"); return global?b:b.eq("empresa_id",id); }
-  var first = await q().range(0, pageSize-1);
-  if(first.error){ console.error(first.error); return []; }
+  var pageSize=1000, SIMULTANEAS=4, INTENTOS=4;
+  // Orden fijo por id: sin él, las páginas (range) no son estables y con decenas de miles de filas unas se repiten y otras se saltan.
+  function q(){ var b=sb.from(table).select("*",{count:"exact"}); b = global?b:b.eq("empresa_id",id); return b.order("id"); }
+  function qPage(){ var b=sb.from(table).select("*"); b = global?b:b.eq("empresa_id",id); return b.order("id"); }
+  function espera(ms){ return new Promise(function(ok){ setTimeout(ok, ms); }); }
+  async function pedirPagina(p, conConteo){
+    var res;
+    for(var n=0;n<INTENTOS;n++){
+      res = await (conConteo?q():qPage()).range(p*pageSize, p*pageSize+pageSize-1);
+      if(!res.error) return res;
+      console.error(table+" página "+p+" (intento "+(n+1)+"):", res.error);
+      await espera(500*(n+1));
+    }
+    return res;
+  }
+  var first = await pedirPagina(0, true);
+  if(first.error){ avisarCargaIncompleta(table, 1, 1); return []; }
   var all = first.data||[];
   var total = first.count==null ? all.length : first.count;
   var pages = Math.ceil(total/pageSize);
+  var fallidas = 0;
   if(pages>1){
-    var reqs=[];
-    for(var p=1;p<pages;p++){
-      reqs.push(qPage().range(p*pageSize, p*pageSize+pageSize-1));
+    var porHacer = [], resultados = [];
+    for(var p=1;p<pages;p++) porHacer.push(p);
+    // Pocas páginas a la vez: pedir 50+ juntas hace que el servidor rechace o corte varias y se pierdan filas.
+    var obreros = [];
+    for(var w=0; w<Math.min(SIMULTANEAS, porHacer.length); w++){
+      obreros.push((async function(){
+        while(porHacer.length){
+          var pg = porHacer.shift();
+          var res = await pedirPagina(pg, false);
+          if(res.error) fallidas++; else resultados[pg] = res.data||[];
+        }
+      })());
     }
-    var results = await Promise.all(reqs);
-    results.forEach(function(res){
-      if(res.error) console.error(res.error);
-      else all = all.concat(res.data||[]);
-    });
+    await Promise.all(obreros);
+    resultados.forEach(function(filas){ if(filas) all = all.concat(filas); });
   }
+  if(fallidas){ avisarCargaIncompleta(table, fallidas, pages); return all; }   // no se guarda copia local de una carga incompleta
   guardarCopiaLocal(table, global?null:id, all);
   return all;
+}
+var avisoCargaMostrado = false;
+function avisarCargaIncompleta(tabla, fallidas, paginas){
+  if(avisoCargaMostrado) return;
+  avisoCargaMostrado = true;
+  alert("No se pudieron cargar todos los datos de «"+tabla+"» ("+fallidas+" de "+paginas+" bloques fallaron). Lo que ves en pantalla puede estar INCOMPLETO. Revisa tu conexión y recarga la página (Ctrl+F5) antes de importar o guardar cambios.");
+  setTimeout(function(){ avisoCargaMostrado = false; }, 60000);
 }
 // Guarda en este computador la última copia de una tabla, para poder trabajar sin internet.
 // Solo se guarda lo que vino de internet y cuando no hay cambios pendientes de subir
