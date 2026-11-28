@@ -1,9 +1,9 @@
 /* Service worker de Cuadre: deja abrir la aplicación sin internet.
  * Guarda una copia de la página y de las librerías. Los datos (Supabase) NO pasan por aquí:
  * de eso se encarga offline.js con la copia local de la base. */
-var VERSION = "cuadre-shell-v1";
+var VERSION = "cuadre-shell-v2";
 var CDN = ["cdn.jsdelivr.net", "fonts.googleapis.com", "fonts.gstatic.com"];
-var SHELL = ["./", "./index.html", "./offline.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
+var SHELL = ["./", "./index.html", "./offline.js", "./formato_excel.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", function(e){
   e.waitUntil(

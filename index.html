@@ -198,6 +198,7 @@ a.link:hover{text-decoration:underline}
 <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"></script>
 <script src="offline.js"></script>
+<script src="formato_excel.js"></script>
 <script>
 (function(){
 "use strict";
@@ -747,6 +748,14 @@ function libroCoworkDeEmpresa(e, datos){
   XLSX.utils.book_append_sheet(wb, wsE, "EMPRESA");
   return {wb:wb, anio:anioTxt, nComps:comps.length, nLineas:nLineasTotal, nTerc:S.terceros.length};
 }
+// Generador del libro con el formato maestro (hojas C, V, G, NE, F350, IVA 300, COMPROBANTES); vive en formato_excel.js.
+var FormatoExcel = (typeof crearFormatoExcel==="function") ? crearFormatoExcel({
+  S:S, fechaDMY:fechaDMY, partirDocumento:partirDocumento, extractDocRefFromDescripcion:extractDocRefFromDescripcion, ivaMainDe:ivaMainDe,
+  extractTercFromDescripcion:extractTercFromDescripcion, nitDeComprobante:nitDeComprobante, nitEmpresaSinDV:nitEmpresaSinDV,
+  terceroDeComprobante:terceroDeComprobante, tipoDocTexto:tipoDocTexto, mesDePer:mesDePer, mesTitulo:mesTitulo, esMercanciaComp:esMercanciaComp,
+  cuentaByCodigo:cuentaByCodigo, formulario350HTML:formulario350HTML, formulario300HTML:formulario300HTML, periodoIvaDe:periodoIvaDe,
+  nombreArchivoSeguro:nombreArchivoSeguro, secciones350:function(){ return SECCIONES_350; }
+}) : null;
 async function respaldoExcel(){
   if(S.respaldoBusy) return;
   if(typeof XLSX==="undefined"){ alert("No se cargó el módulo de Excel. Recarga la página (Ctrl+F5) e inténtalo de nuevo."); return; }
@@ -765,7 +774,18 @@ async function respaldoExcel(){
       if(zipFallback) zipFallback.file(nombre, buf); else await escribirEnDestino(carpeta, blob, nombre);
       return blob.size;
     };
+    var guardarBuffer = async function(buf, nombre){
+      var blob = new Blob([buf], {type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+      if(zipFallback) zipFallback.file(nombre, buf); else await escribirEnDestino(carpeta, blob, nombre);
+      return blob.size;
+    };
+    // El formato del libro maestro (hojas C, V, G, NE, F350, IVA 300, COMPROBANTES) necesita ExcelJS;
+    // si no se puede cargar (p. ej. sin internet) se usa el formato anterior para no quedarse sin respaldo.
+    var formatoOlga = true;
+    try{ if(!FormatoExcel) throw new Error("no se cargó formato_excel.js"); await FormatoExcel.cargarExcelJS(); }catch(errFmt){ formatoOlga = false; console.warn(errFmt); }
+    var nombresUsados = {};
     var totalBytes = 0, resumen = [];
+    if(!formatoOlga) resumen.push("AVISO: no se pudo cargar el módulo de formato; los libros salieron en el formato anterior (con internet se genera el formato nuevo).");
     for(var i=0;i<S.empresas.length;i++){
       var e = S.empresas[i];
       S.respaldoMsg = "Excel: leyendo "+e.nombre+" ("+(i+1)+" de "+S.empresas.length+")…"; render();
@@ -774,10 +794,22 @@ async function respaldoExcel(){
       if(!datos.comps.length){ resumen.push(e.nombre+": sin comprobantes (no se genera libro)"); continue; }
       S.respaldoMsg = "Excel: armando el libro de "+e.nombre+" (ventas, compras, comprobantes, formularios)…"; render();
       await new Promise(function(r){ setTimeout(r, 40); });   // deja respirar la pantalla
-      var libro = await conDatosDeEmpresa(e, datos, function(){ return libroCoworkDeEmpresa(e, datos); });
+      var libro = await conDatosDeEmpresa(e, datos, async function(){
+        if(formatoOlga){
+          try{ return await FormatoExcel.libroOlgaDeEmpresa(e); }
+          catch(errLibro){ console.error(errLibro); resumen.push("AVISO: "+e.nombre+" salió en el formato anterior ("+errLibro.message+")"); }
+        }
+        return libroCoworkDeEmpresa(e, datos);
+      });
       S.respaldoMsg = "Excel: guardando el libro de "+e.nombre+"…"; render();
       await new Promise(function(r){ setTimeout(r, 40); });
-      totalBytes += await guardarLibro(libro.wb, "COMPROBANTES "+libro.anio+" - "+nombreArchivoSeguro(e.nombre)+".xlsx");
+      if(libro.buf){
+        var base = libro.nombreBase, n = (nombresUsados[base]||0) + 1;
+        nombresUsados[base] = n;
+        totalBytes += await guardarBuffer(libro.buf, base + (n>1 ? "_"+n : "") + ".xlsx");
+      } else {
+        totalBytes += await guardarLibro(libro.wb, "COMPROBANTES "+libro.anio+" - "+nombreArchivoSeguro(e.nombre)+".xlsx");
+      }
       resumen.push(e.nombre+": "+libro.nComps+" comprobantes ("+libro.nLineas+" líneas), "+libro.nTerc+" terceros");
       libro = null; datos = null;
     }
@@ -3454,7 +3486,7 @@ function formulario300HTML(per){
 
   var meses = bim.periodos.map(function(p){
     var listaMes = S.comprobantes.filter(function(c){return c.periodo===p;});
-    var gen=0, desc=0;
+    var gen=0, desc=0, mvN=0, mvD=0, mcN=0, mcD=0;
     listaMes.forEach(function(c){
       var devol=/^Nota Crédito/.test(c.descripcion||"");
       var esPersonal=/\[(personal|diverso)\]/.test(c.descripcion||"");
@@ -3463,14 +3495,15 @@ function formulario300HTML(per){
       var esCompraLike = c.tipo==="FC" || c.tipo==="CE";
       var s = (esVentaLike||esCompraLike) ? ivaMainDe(c) : null;
       if(!s) return;
-      if(esVentaLike) gen += devol ? -s.iva : s.iva;
-      else if(esCompraLike && !esPersonal) desc += devol ? -s.iva : s.iva;
+      if(esVentaLike){ gen += devol ? -s.iva : s.iva; if(devol) mvD += s.iva; else mvN += s.iva; }
+      else if(esCompraLike && !esPersonal){ desc += devol ? -s.iva : s.iva; if(devol) mcD += s.iva; else mcN += s.iva; }
     });
     var neto = gen-desc;
-    return {periodo:p, label: neto>=0?("A pagar "+fmtCOP(neto)):("A favor "+fmtCOP(-neto)), gen:gen, desc:desc, neto:neto};
+    return {periodo:p, label: neto>=0?("A pagar "+fmtCOP(neto)):("A favor "+fmtCOP(-neto)), gen:gen, desc:desc, neto:neto, vNiva:mvN, vDiva:mvD, cNiva:mcN, cDiva:mcD};
   });
   // Resultados numéricos para el respaldo en Excel (mismo cálculo que se muestra en pantalla).
-  S._res300 = {hay5:hay5, v5:v5, gen5:gen5, comp5:comp5, desc5:desc5, bim:bim, c28:c28, c35:c35, c41:c41, c42:c42, c43:c43, c67:c67, c51:c51, c54:c54, c55:c55, c56:c56, c57:c57, c72:c72, c81:c81, c82:c82, c83:c83, meses:meses};
+  S._res300 = {hay5:hay5, v5:v5, gen5:gen5, comp5:comp5, desc5:desc5, bim:bim, c28:c28, c35:c35, c41:c41, c42:c42, c43:c43, c67:c67, c51:c51, c54:c54, c55:c55, c56:c56, c57:c57, c72:c72, c81:c81, c82:c82, c83:c83, meses:meses,
+    bruto:{vNiva:vN.iva, vNiva5:vN.iva5, vDiva:vD.iva, cNiva:cN.iva, cNiva5:cN.iva5, cDiva:cD.iva}};
 
   var html = '<div class="card card-pad">' +
     '<div class="section-title">Declaración IVA — Formulario 300 · '+esc(bim.label)+'</div>' +
