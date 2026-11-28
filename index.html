@@ -2543,6 +2543,9 @@ async function confirmImport(){
   if(S.importBusy) return; // ya hay una importación en curso: no se permite iniciar otra
   var rows = (S.importRows||[]).filter(function(r){return r.include && r.debeCuadra;});
   if(!rows.length){ alert("No hay filas seleccionadas para importar."); return; }
+  // La DIAN entrega primero los emitidos (miles) y al final los recibidos (pocos). Si el guardado se corta a la mitad,
+  // las compras quedaban sin guardar: se guardan primero. El orden entre documentos del mismo grupo no cambia.
+  rows = rows.filter(function(r){ return !r.esVenta; }).concat(rows.filter(function(r){ return r.esVenta; }));
   var invalidas = rows.filter(function(r){ return !validarSubcuentas(r.lineas); });
   if(invalidas.length){
     alert(ERROR_SUBCUENTA_INVALIDA+"\n\nEsto pasó en "+invalidas.length+" documento(s) — probablemente por una regla de cuentas configurada con un código de 4 dígitos en vez de 6. Corrige esa regla en \"Reglas de cuentas\" antes de continuar:\n"+
