@@ -409,6 +409,10 @@ function sincronizar(){
             // Ese documento de la DIAN ya está guardado: no hay nada que subir.
             return idbDel("q", item.qid).then(function(){ subidos++; return paso(); });
           }
+          if(item.table==="cuentas" && r.error.code==="23505"){
+            // Esa cuenta ya existe en la base: no hay nada que subir y no debe frenar el resto de la cola.
+            return idbDel("q", item.qid).then(function(){ subidos++; return paso(); });
+          }
           state.error = "No se pudo subir un cambio de «"+item.table+"»: "+msg;
           return false;
         }
