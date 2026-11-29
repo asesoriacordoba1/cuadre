@@ -323,7 +323,7 @@ function hoja300(wb, per, nombreEmpresa, nombreHoja){
   seccion("LIQUIDACIÓN");
   fila(82, "Saldo a pagar por el período fiscal (67 − 81)", Math.max(V[67]-V[81],0), "MAX("+ref(67)+"-"+ref(81)+",0)", true);
   fila(83, "Saldo a favor del período fiscal (81 − 67)", Math.max(V[81]-V[67],0), "MAX("+ref(81)+"-"+ref(67)+",0)", true);
-  fila(84, "Saldo a favor del período fiscal anterior", 0);
+  fila(84, "Saldo a favor del período fiscal anterior", r.c84 || 0);
   fila(85, "Retenciones por IVA que le practicaron", 0);
   fila(88, "Total saldo a pagar (82 − 84 − 85)", Math.max(V[82]-V[84]-V[85],0), "MAX("+ref(82)+"-"+ref(84)+"-"+ref(85)+",0)", true);
   fila(89, "Total saldo a favor (83 + 84 + 85 − 82)", Math.max(V[83]+V[84]+V[85]-V[82],0), "MAX("+ref(83)+"+"+ref(84)+"+"+ref(85)+"-"+ref(82)+",0)", true);

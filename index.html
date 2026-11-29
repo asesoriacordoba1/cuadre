@@ -2999,10 +2999,40 @@ function resumenIvaPeriodo(bim){
   var vt=neto(vn,vd), ct=neto(cn,cd);
   return {vn:vn, vd:vd, vt:vt, cn:cn, cd:cd, ct:ct, saldo: vt.ivaTotal-ct.ivaTotal, nDocs:list.length};
 }
+function mesAnteriorPer(p){
+  var y=parseInt(p.slice(0,4),10), m=parseInt(p.slice(5,7),10)-1;
+  if(m<1){ m=12; y--; }
+  return y+"-"+String(m).padStart(2,"0");
+}
+// Saldo a favor de IVA que se arrastra de los períodos anteriores (casilla 84 del Formulario 300).
+// Recorre, en orden, cada período de IVA desde el primero con comprobantes en Cuadre hasta el anterior al actual:
+//   si el período da a pagar, primero se le aplica el saldo a favor que traía; si da a favor, se le suma.
+// Solo conoce lo que está cargado en Cuadre: un saldo a favor de una declaración anterior al primer comprobante no se incluye.
+function saldoFavorAnteriorIva(bim){
+  var primero = null;
+  S.comprobantes.forEach(function(c){ if(c.periodo && (primero===null || c.periodo<primero)) primero = c.periodo; });
+  var lista = [], cur = mesAnteriorPer(bim.periodos[0]);
+  for(var n=0; primero && cur>=primero && n<48; n++){
+    var b = periodoIvaDe(cur);
+    lista.unshift(b);
+    cur = mesAnteriorPer(b.periodos[0]);
+  }
+  var carry = 0, detalle = [];
+  lista.forEach(function(b){
+    var r = resumenIvaPeriodo(b);
+    var pagar = r.saldo>0 ? r.saldo : 0, favor = r.saldo<0 ? -r.saldo : 0;
+    var sale = Math.max(favor + carry - pagar, 0);
+    detalle.push({label:b.label, entra:carry, saldo:r.saldo, sale:sale});
+    carry = sale;
+  });
+  return {valor:carry, detalle:detalle};
+}
 function ivaPanelHTML(bim, r){
   var cel = function(x){ return '<td class="num">'+fmtCOP(x)+'</td>'; };
   var fila = function(lbl, x, cls){ return '<tr'+(cls?' class="'+cls+'"':'')+'><td>'+lbl+'</td>'+cel(x.noGrav)+cel(x.grav)+cel(x.iva)+cel(x.grav5)+cel(x.iva5)+cel(x.total)+'</tr>'; };
   var pagar = r.saldo>0 ? r.saldo : 0, favor = r.saldo<0 ? -r.saldo : 0;
+  var anterior = r.anterior || 0;
+  var totalPagar = Math.max(pagar - anterior, 0), totalFavor = Math.max(favor + anterior - pagar, 0);
   var filaFinal = function(lbl, v){ return '<tr class="total-row"><td colspan="3">'+lbl+'</td>'+cel(v)+'<td colspan="3"></td></tr>'; };
   var vacio = r.nDocs===0 ? '<p class="small" style="margin-top:10px">No hay comprobantes en este periodo de IVA todavía.</p>' : "";
   return '<div class="card card-pad" style="margin-bottom:18px">' +
@@ -3015,6 +3045,8 @@ function ivaPanelHTML(bim, r){
       fila('Compras', r.cn) + fila('Devoluciones', r.cd) + fila('Total compras', r.ct, 'total-row') +
       '<tr class="hdr-row"><td colspan="7">Liquidación (IVA generado − IVA descontable)</td></tr>' +
       filaFinal('Total a pagar', pagar) + filaFinal('Saldo a favor', favor) +
+      filaFinal('Saldo a favor de períodos anteriores (casilla 84)', anterior) +
+      (totalPagar>0 ? filaFinal('Total a pagar después del saldo anterior (casilla 88)', totalPagar) : filaFinal('Saldo a favor total — pasa al próximo período (casilla 89)', totalFavor)) +
     '</tbody></table></div>' + vacio +
     '<p class="small" style="margin-top:10px">Las compras cuentan solo mercancía (las marcadas como Diverso no se descuentan). Las columnas del 5% se llenan con las facturas importadas leyendo su XML de la DIAN (Importar → «Traer también el XML de las facturas»); las importadas antes cuentan todo el IVA al 19%.</p>' +
   '</div>';
@@ -3023,6 +3055,7 @@ function dashboardHTML(e){
   var per = S.periodo || todayPeriodo();
   var bimIva = periodoIvaDe(per);
   var iva = resumenIvaPeriodo(bimIva);
+  iva.anterior = saldoFavorAnteriorIva(bimIva).valor;
   var voucherPeriodo = S.comprobantes.filter(function(c){return c.periodo===per;});
   var td=0,tc=0;
   voucherPeriodo.forEach(function(v){ td+=v.total_debito||0; tc+=v.total_credito||0; });
@@ -3513,6 +3546,10 @@ function formulario300HTML(per){
 
   var saldo=c67-c81;
   var c82=saldo>0?saldo:0, c83=saldo<0?-saldo:0;
+  // Saldo a favor que viene de los períodos anteriores (casilla 84) y totales finales (88 a pagar / 89 a favor).
+  var antIva = saldoFavorAnteriorIva(bim);
+  var c84 = antIva.valor, c85 = 0;
+  var c88 = Math.max(c82-c84-c85, 0), c89 = Math.max(c83+c84+c85-c82, 0);
 
   var meses = bim.periodos.map(function(p){
     var listaMes = S.comprobantes.filter(function(c){return c.periodo===p;});
@@ -3532,7 +3569,7 @@ function formulario300HTML(per){
     return {periodo:p, label: neto>=0?("A pagar "+fmtCOP(neto)):("A favor "+fmtCOP(-neto)), gen:gen, desc:desc, neto:neto, vNiva:mvN, vDiva:mvD, cNiva:mcN, cDiva:mcD};
   });
   // Resultados numéricos para el respaldo en Excel (mismo cálculo que se muestra en pantalla).
-  S._res300 = {hay5:hay5, v5:v5, gen5:gen5, comp5:comp5, desc5:desc5, bim:bim, c28:c28, c35:c35, c41:c41, c42:c42, c43:c43, c67:c67, c51:c51, c54:c54, c55:c55, c56:c56, c57:c57, c72:c72, c81:c81, c82:c82, c83:c83, meses:meses,
+  S._res300 = {hay5:hay5, v5:v5, gen5:gen5, comp5:comp5, desc5:desc5, bim:bim, c28:c28, c35:c35, c41:c41, c42:c42, c43:c43, c67:c67, c51:c51, c54:c54, c55:c55, c56:c56, c57:c57, c72:c72, c81:c81, c82:c82, c83:c83, c84:c84, c85:c85, c88:c88, c89:c89, anteriorDetalle:antIva.detalle, meses:meses,
     bruto:{vNiva:vN.iva, vNiva5:vN.iva5, vDiva:vD.iva, cNiva:cN.iva, cNiva5:cN.iva5, cDiva:cD.iva}};
 
   var html = '<div class="card card-pad">' +
@@ -3565,13 +3602,16 @@ function formulario300HTML(per){
     '<div class="small" style="font-weight:600;margin:16px 0 6px">LIQUIDACIÓN</div>' +
     '<div class="table-wrap"><table class="data"><thead><tr><th>Concepto</th><th style="text-align:center">Casilla</th><th class="num">Valor</th></tr></thead><tbody>' +
       (c82>0 ? filaFormHTML(82,"Saldo a pagar por el período fiscal",c82) : filaFormHTML(83,"Saldo a favor del período fiscal",c83)) +
+      filaFormHTML(84,"Saldo a favor del período fiscal anterior",c84) +
+      (c88>0 ? filaFormHTML(88,"Total saldo a pagar (82 − 84 − 85)",c88) : filaFormHTML(89,"Total saldo a favor (83 + 84 + 85 − 82) — pasa al próximo período",c89)) +
     '</tbody></table></div>' +
+    (antIva.detalle.length ? '<p class="small" style="margin-top:8px">Casilla 84 calculada con los períodos anteriores cargados en Cuadre: '+antIva.detalle.map(function(d){ return esc(d.label)+' (venía '+fmtCOP(d.entra)+', '+(d.saldo>=0?'a pagar ':'a favor ')+fmtCOP(Math.abs(d.saldo))+' → queda a favor '+fmtCOP(d.sale)+')'; }).join('; ')+'.</p>' : '') +
     '<div class="small" style="font-weight:600;margin:16px 0 6px">Desglose mensual (referencia)</div>' +
     '<div class="table-wrap"><table class="data"><thead><tr><th>Mes</th><th>IVA generado (67) − descontable (81)</th></tr></thead><tbody>' +
       meses.map(function(m){return '<tr><td>'+esc(periodoLabel(m.periodo))+'</td><td>'+esc(m.label)+'</td></tr>';}).join("") +
     '</tbody></table></div>' +
     detalle300HTML(detalle300) +
-    '<p class="small" style="margin-top:14px">'+(hay5 ? '' : 'Las operaciones al 5% (casillas 27, 50, 58 y 71) aparecen cuando las facturas se importan leyendo su XML. ')+'No incluye importaciones, exportaciones, retenciones de IVA ni saldos a favor de periodos anteriores — agrégalos manualmente al presentar si aplican para este cliente.</p>' +
+    '<p class="small" style="margin-top:14px">'+(hay5 ? '' : 'Las operaciones al 5% (casillas 27, 50, 58 y 71) aparecen cuando las facturas se importan leyendo su XML. ')+'El saldo a favor del período anterior (casilla 84) se arrastra de los períodos que están cargados en Cuadre; si el cliente traía un saldo de una declaración anterior al primer comprobante cargado, agrégalo manualmente. No incluye importaciones, exportaciones ni retenciones de IVA (casilla 85) — agrégalas manualmente al presentar si aplican para este cliente.</p>' +
   '</div>';
   return html;
 }
