@@ -1012,7 +1012,33 @@ async function selectEmpresa(id){
 async function loadReglasCuentas(){
   S.reglasCuentas = await loadAllRows("reglas_cuentas", null, true);
 }
+// Comprobantes: una empresa puede tener decenas de miles. Pedirlos por "página número N" obliga al servidor a recorrer
+// todas las anteriores (la página 150 tarda ~17 s y el servidor la corta), así que cada bloque continúa desde el último número leído.
+async function cargarComprobantesPorNumero(id){
+  var tam=1000, INTENTOS=4, all=[], ultimo=null, bloques=0;
+  function espera(ms){ return new Promise(function(ok){ setTimeout(ok, ms); }); }
+  while(true){
+    var res;
+    for(var n=0;n<INTENTOS;n++){
+      var b = sb.real.from("comprobantes").select("*").eq("empresa_id", id);
+      if(ultimo!==null) b = b.gt("numero", ultimo);
+      res = await b.order("numero").limit(tam);
+      if(!res.error) break;
+      console.error("comprobantes bloque "+(bloques+1)+" (intento "+(n+1)+"):", res.error);
+      await espera(1000*(n+1));
+    }
+    if(res.error){ avisarCargaIncompleta("comprobantes", 1, bloques+1); return all; }   // no se guarda copia local de una carga incompleta
+    var filas = res.data||[];
+    for(var k=0;k<filas.length;k++) all.push(filas[k]);
+    bloques++;
+    if(filas.length<tam) break;
+    ultimo = filas[filas.length-1].numero;
+  }
+  guardarCopiaLocal("comprobantes", id, all);
+  return all;
+}
 async function loadAllRows(table, id, global){
+  if(table==="comprobantes" && !global && CuadreOffline.enLinea()) return await cargarComprobantesPorNumero(id);
   var pageSize=1000, SIMULTANEAS=4, INTENTOS=4;
   // Orden fijo por id: sin él, las páginas (range) no son estables y con decenas de miles de filas unas se repiten y otras se saltan.
   function q(){ var b=sb.from(table).select("*",{count:"exact"}); b = global?b:b.eq("empresa_id",id); return b.order("id"); }
