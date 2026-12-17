@@ -1265,6 +1265,22 @@ function nextNumero(prefix, periodo){
   });
   return prefix+"-"+periodo+"-"+String(max+1).padStart(4,"0");
 }
+// Ultimo consecutivo usado, preguntandole a la base de datos: lo cargado en pantalla puede estar incompleto
+// (empresas con muchos comprobantes) y repetiria un numero que ya existe.
+async function ultimoConsecutivo(empresaId, tipo, periodo){
+  var max = parseInt(nextNumero(tipo, periodo).split("-").pop(), 10) - 1;
+  if(!CuadreOffline.enLinea()) return max;
+  var pref = tipo+"-"+periodo+"-";
+  // El orden es de texto ("9999" queda despues de "14282"): se busca primero por los que tienen mas cifras.
+  for(var cifras=7; cifras>=4; cifras--){
+    var res = await sb.real.from("comprobantes").select("numero").eq("empresa_id", empresaId)
+      .gte("numero", pref+"0").lte("numero", pref+"9999999").like("numero", pref+"_______".slice(0,cifras))
+      .order("numero", {ascending:false}).limit(1);
+    if(res.error) throw new Error(res.error.message);
+    if(res.data && res.data.length) return Math.max(max, parseInt(res.data[0].numero.slice(pref.length), 10) || 0);
+  }
+  return max;
+}
 function periodoCerrado(p){ return S.periodosDocs[p] && S.periodosDocs[p].estado==="cerrado"; }
 
 var ERROR_SUBCUENTA_INVALIDA = "Contabilización inválida. Debe seleccionar obligatoriamente una subcuenta de 6 dígitos";
@@ -1282,12 +1298,22 @@ async function guardarComprobante(data){
   if(Math.abs(tot.d-tot.c)>0.5 || tot.d===0){ alert("El comprobante debe cuadrar (débitos = créditos) antes de guardarlo."); return; }
   if(!validarSubcuentas(data.lineas)){ alert(ERROR_SUBCUENTA_INVALIDA); return; }
   if(periodoCerrado(data.periodo)){ alert("Ese periodo ya está cerrado. Reábrelo desde Periodos para poder modificarlo."); return; }
-  var numero = data._id || nextNumero(data.tipo, data.periodo);
+  var empresaId = S.empresaId;
   var row = {
-    empresa_id:S.empresaId, numero:numero, tipo:data.tipo, fecha:data.fecha, periodo:data.periodo, descripcion:data.descripcion,
+    empresa_id:empresaId, numero:data._id, tipo:data.tipo, fecha:data.fecha, periodo:data.periodo, descripcion:data.descripcion,
     lineas:data.lineas, total_debito:tot.d, total_credito:tot.c, estado:"contabilizado"
   };
-  var res = await sb.from("comprobantes").upsert(row,{onConflict:"empresa_id,numero"});
+  var res;
+  if(data._id) res = await sb.from("comprobantes").upsert(row,{onConflict:"empresa_id,numero"});
+  else {
+    // Comprobante nuevo: siempre INSERT, para que nunca pueda sobrescribir otro que ya exista.
+    for(var intento=0; intento<3; intento++){
+      try{ row.numero = data.tipo+"-"+data.periodo+"-"+String(await ultimoConsecutivo(empresaId, data.tipo, data.periodo)+1).padStart(4,"0"); }
+      catch(err){ alert("No se pudo guardar: "+err.message); return; }
+      res = await sb.from("comprobantes").insert(row);
+      if(!res.error || !/_numero_key/.test(res.error.message)) break;
+    }
+  }
   if(res.error){ alert("No se pudo guardar: "+res.error.message); return; }
   closeModal();
 }
@@ -2602,27 +2628,33 @@ async function confirmImport(){
     }
   }
 
-  var counters={};
-  function nextNum(tipo,periodo){
-    var key=tipo+"|"+periodo;
-    if(counters[key]==null){
-      var max=0;
-      S.comprobantes.forEach(function(c){ if(c.tipo===tipo && c.periodo===periodo){ var n=parseInt((c._id||"").split("-").pop(),10); if(n>max) max=n; } });
-      counters[key]=max;
-    }
-    counters[key]++;
-    return tipo+"-"+periodo+"-"+String(counters[key]).padStart(4,"0");
-  }
+  var empresaId = S.empresaId;
   var toInsert = rows.map(function(r){
     var periodo = r.fecha.slice(0,7);
-    var numero = nextNum(r.tipo, periodo);
     var tot = totalsOf(r.lineas);
-    return {empresa_id:S.empresaId, numero:numero, tipo:r.tipo, fecha:r.fecha, periodo:periodo, descripcion:r.descripcion, lineas:r.lineas, total_debito:tot.d, total_credito:tot.c, estado:"contabilizado", cufe:r.cufe||null, tercero_nit:normNit(r.tercIdent||"")||null};
+    return {empresa_id:empresaId, numero:null, tipo:r.tipo, fecha:r.fecha, periodo:periodo, descripcion:r.descripcion, lineas:r.lineas, total_debito:tot.d, total_credito:tot.c, estado:"contabilizado", cufe:r.cufe||null, tercero_nit:normNit(r.tercIdent||"")||null};
   });
-  var CHUNK=500, done=0;
+  // Numera desde el ultimo consecutivo que hay en la base de datos, a partir de la posicion indicada.
+  async function numerar(desde){
+    var counters = {};
+    for(var k=desde;k<toInsert.length;k++){
+      var row = toInsert[k], key = row.tipo+"|"+row.periodo;
+      if(counters[key]==null) counters[key] = await ultimoConsecutivo(empresaId, row.tipo, row.periodo);
+      counters[key]++;
+      row.numero = row.tipo+"-"+row.periodo+"-"+String(counters[key]).padStart(4,"0");
+    }
+  }
+  try{ await numerar(0); }
+  catch(err){ S.importBusy=false; render(); alert("No se pudo consultar la numeración: "+err.message+". No se importó nada; intenta de nuevo."); return; }
+  var CHUNK=500, done=0, reintentos=0;
   for(var i=0;i<toInsert.length;i+=CHUNK){
     var batch = toInsert.slice(i, i+CHUNK);
     var res = await sb.from("comprobantes").upsert(batch, {onConflict:"empresa_id,cufe", ignoreDuplicates:true});
+    if(res.error && /_numero_key/.test(res.error.message) && reintentos<3){
+      // Alguien mas guardo comprobantes mientras tanto: se vuelve a numerar lo pendiente y se repite este bloque.
+      reintentos++;
+      try{ await numerar(i); i -= CHUNK; continue; }catch(err){}
+    }
     if(res.error){
       S.importBusy=false; render();
       alert("Se importaron "+done+" de "+toInsert.length+" antes de un error: "+res.error.message+". Los ya importados quedaron guardados; puedes reintentar con el resto más tarde.");
