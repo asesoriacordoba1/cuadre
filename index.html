@@ -1907,6 +1907,8 @@ function buildDraftFromDianRow(row, empresa, proveedores, terceros, config, regl
     xmlImp = {b19:Math.round(row.__imp.b19), i19:Math.round(row.__imp.i19), b5:Math.round(row.__imp.b5), i5:Math.round(row.__imp.i5)};
   }
   var tipoDocRaw = String(row["Tipo de documento"]||"");
+  // La nómina electrónica no es una venta ni una compra: se ignora al importar (la nómina se registra aparte).
+  if(/n[oó]mina/i.test(tipoDocRaw)) return null;
   var esNC = /cr[eé]dito/i.test(tipoDocRaw);
   var esND = !esNC && /d[eé]bito/i.test(tipoDocRaw);
   var esDocSoporte = /documento\s*soporte/i.test(tipoDocRaw);
