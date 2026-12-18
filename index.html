@@ -984,6 +984,9 @@ function subscribeEmpresasRealtime(){
 function teardownEmpresa(){
   S.empresaChannels.forEach(function(ch){ sb.removeChannel(ch); });
   S.empresaChannels=[];
+  rtPend = []; rtGrande = false; rtDesfase = false;
+  if(rtTimer){ clearTimeout(rtTimer); rtTimer = null; }
+  if(rtReconTimer){ clearTimeout(rtReconTimer); rtReconTimer = null; }
   S.cuentas=[]; S.terceros=[]; S.comprobantes=[]; S.periodosDocs={};
   // Una vista previa de importación (o de revisión de notas crédito) quedaba
   // abierta al cambiar de empresa en el selector, y al confirmar se guardaba
@@ -995,6 +998,86 @@ function teardownEmpresa(){
   S.tercImportRows=null; S.tercImportFileName=""; S.tercImportErr="";
 }
 
+/* ---------- cambios en tiempo real de comprobantes ----------
+   En empresas con decenas de miles de comprobantes, volver a descargarlos todos con cada cambio (y una importación genera
+   decenas de cambios) agotaba el disco del servidor. Para esas empresas el cambio se aplica sobre lo ya cargado; después
+   de unos segundos sin movimiento se compara la cantidad con el servidor y solo si no coincide se recarga todo. */
+var RT_UMBRAL = 15000;
+var rtPend = [], rtTimer = null, rtReconTimer = null, rtDesfase = false, rtCargando = 0, rtGrande = false;
+function cmpComprobante(a,b){ if(a.fecha!==b.fecha) return a.fecha<b.fecha?-1:1; return (a._id||"").localeCompare(b._id||""); }
+function posicionComprobante(arr, row){ var lo=0, hi=arr.length; while(lo<hi){ var mid=(lo+hi)>>1; if(cmpComprobante(arr[mid],row)<0) lo=mid+1; else hi=mid; } return lo; }
+function fusionarComprobantes(base, nuevos){
+  if(!nuevos.length) return base;
+  var out = [], desde = 0;
+  nuevos.forEach(function(r){
+    var p = posicionComprobante(base, r); if(p<desde) p=desde;
+    for(var k=desde;k<p;k++) out.push(base[k]);
+    out.push(r); desde = p;
+  });
+  for(var k=desde;k<base.length;k++) out.push(base[k]);
+  return out;
+}
+function cambioComprobanteRealtime(id, payload){
+  if(id!==S.empresaId || !payload) return;
+  rtPend.push(payload);
+  programarAplicacionRT();
+}
+function programarAplicacionRT(){
+  if(rtTimer) clearTimeout(rtTimer);
+  rtTimer = setTimeout(function(){ aplicarCambiosRT().then(null, function(e){ console.error("cambios en tiempo real:", e); rtDesfase = true; programarReconciliacion(S.empresaId); }); }, 1000);
+}
+async function aplicarCambiosRT(){
+  rtTimer = null;
+  if(rtCargando || !rtPend.length) return;   // si se está cargando, se aplican al terminar la carga
+  var eventos = rtPend; rtPend = [];
+  var id = S.empresaId, arr = S.comprobantes, porId = {}, porNum = {};
+  arr.forEach(function(c,i){ if(c.id!=null) porId[c.id]=i; porNum[c._id]=i; });
+  var borrar = {}, nuevoPorNum = {}, nuevoPorId = {};
+  eventos.forEach(function(ev){
+    var nw = ev.new, old = ev.old;
+    if(ev.eventType==="DELETE"){
+      var did = old && old.id!=null ? old.id : null;
+      if(did!==null && nuevoPorId[did]){ delete nuevoPorNum[nuevoPorId[did]._id]; delete nuevoPorId[did]; return; }
+      if(did!==null && porId[did]!==undefined){ borrar[porId[did]] = 1; return; }
+      rtDesfase = true; return;   // no se sabe cuál era: la comparación de cantidades decide si hay que recargar
+    }
+    if(!nw || nw.numero==null) return;
+    nw._id = nw.numero;
+    var i = (nw.id!=null && porId[nw.id]!==undefined) ? porId[nw.id] : porNum[nw.numero];
+    if(i!==undefined) borrar[i] = 1;
+    var previo = nuevoPorNum[nw.numero]; if(previo && previo.id!=null) delete nuevoPorId[previo.id];
+    nuevoPorNum[nw.numero] = nw; if(nw.id!=null) nuevoPorId[nw.id] = nw;
+  });
+  var nuevos = Object.keys(nuevoPorNum).map(function(k){ return nuevoPorNum[k]; });
+  // Si el servidor no mandó el detalle de las líneas (registro muy grande), se pide ese comprobante completo.
+  for(var k=0;k<nuevos.length;k++){
+    if(nuevos[k].lineas===undefined && nuevos[k].id!=null){
+      var r = await sb.real.from("comprobantes").select("*").eq("id", nuevos[k].id).maybeSingle();
+      if(r.data){ r.data._id = r.data.numero; nuevos[k] = r.data; } else { rtDesfase = true; }
+    }
+  }
+  if(id!==S.empresaId || arr!==S.comprobantes) { rtPend = eventos.concat(rtPend); return; }   // la lista cambió mientras tanto: se vuelve a intentar
+  var base = Object.keys(borrar).length ? arr.filter(function(c,i){ return !borrar[i]; }) : arr;
+  nuevos.sort(cmpComprobante);
+  S.comprobantes = fusionarComprobantes(base, nuevos);
+  renderPronto();
+  programarReconciliacion(id);
+}
+function programarReconciliacion(id){
+  if(rtReconTimer) clearTimeout(rtReconTimer);
+  rtReconTimer = setTimeout(function(){ reconciliarComprobantes(id).then(null, function(e){ console.error("reconciliar comprobantes:", e); }); }, 20000);
+}
+async function reconciliarComprobantes(id){
+  rtReconTimer = null;
+  if(id!==S.empresaId || rtCargando || rtPend.length || !CuadreOffline.enLinea()) return;
+  if(!rtDesfase){
+    var res = await sb.real.from("comprobantes").select("id",{count:"exact",head:true}).eq("empresa_id", id);
+    if(res.error || res.count==null || res.count===S.comprobantes.length) return;   // coincide (o no se pudo comprobar): no se descarga nada
+  }
+  rtDesfase = false;
+  await loadComprobantes(id);
+  render();
+}
 async function selectEmpresa(id){
   if(S.empresaId===id && S.cuentas.length){ render(); return; }
   S.empresaId = id;
@@ -1005,7 +1088,14 @@ async function selectEmpresa(id){
   render();
   var chC = sb.channel("cuentas-"+id).on("postgres_changes",{event:"*",schema:"public",table:"cuentas",filter:"empresa_id=eq."+id},debounce(function(){ loadCuentas(id).then(render); })).subscribe();
   var chT = sb.channel("terceros-"+id).on("postgres_changes",{event:"*",schema:"public",table:"terceros",filter:"empresa_id=eq."+id},debounce(function(){ loadTerceros(id).then(render); })).subscribe();
-  var chP = sb.channel("comprobantes-"+id).on("postgres_changes",{event:"*",schema:"public",table:"comprobantes",filter:"empresa_id=eq."+id},debounce(function(){ loadComprobantes(id).then(render); })).subscribe();
+  var recargaCompPronto = debounce(function(){ loadComprobantes(id).then(render); });
+  var rtYaSuscrito = false;
+  var chP = sb.channel("comprobantes-"+id).on("postgres_changes",{event:"*",schema:"public",table:"comprobantes",filter:"empresa_id=eq."+id},function(payload){
+    if(rtGrande || rtCargando) cambioComprobanteRealtime(id, payload); else recargaCompPronto();
+  }).subscribe(function(status){
+    // Si la conexión en tiempo real se cae y vuelve, pudieron perderse cambios: se comprueba la cantidad contra el servidor.
+    if(status==="SUBSCRIBED"){ if(rtYaSuscrito && rtGrande){ rtDesfase = true; programarReconciliacion(id); } rtYaSuscrito = true; }
+  });
   var chD = sb.channel("periodos-"+id).on("postgres_changes",{event:"*",schema:"public",table:"periodos",filter:"empresa_id=eq."+id},debounce(function(){ loadPeriodos(id).then(render); })).subscribe();
   S.empresaChannels = [chC,chT,chP,chD];
 }
@@ -1109,10 +1199,15 @@ async function loadTerceros(id){
   S.terceros = list;
 }
 async function loadComprobantes(id){
-  var data = await loadAllRows("comprobantes", id);
-  var list = data.map(function(r){ r._id=r.numero; return r; });
-  list.sort(function(a,b){ if(a.fecha!==b.fecha) return a.fecha<b.fecha?-1:1; return (a._id||"").localeCompare(b._id||""); });
-  S.comprobantes = list;
+  rtCargando++;
+  try{
+    var data = await loadAllRows("comprobantes", id);
+    var list = data.map(function(r){ r._id=r.numero; return r; });
+    list.sort(function(a,b){ if(a.fecha!==b.fecha) return a.fecha<b.fecha?-1:1; return (a._id||"").localeCompare(b._id||""); });
+    S.comprobantes = list;
+    rtGrande = list.length >= RT_UMBRAL;
+  } finally { rtCargando--; }
+  if(rtPend.length && !rtCargando) programarAplicacionRT();
   if(!S.periodo){ var ps=distinctPeriodos(); S.periodo = ps.length?ps[ps.length-1]:todayPeriodo(); }
 }
 async function loadPeriodos(id){
