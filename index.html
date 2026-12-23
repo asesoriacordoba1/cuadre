@@ -4187,6 +4187,15 @@ function dianConectarCardHTML(){
     '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px"><label class="small"><input type="checkbox" id="dian-guardar-xml" '+(S.dianGuardarXml?"checked ":"")+'onchange="app.setGuardarXml(this.checked)" '+ocupado+'> <b>Guardar una copia de los XML en una carpeta</b> (para cargarlos en World Office / RADIAN). Te pedirá la carpeta al pulsar «Traer con XML» y guarda también los que ya estaban guardados en Cuadre.</label>' +
     '<label class="small"><input type="checkbox" id="dian-solo-credito" '+(S.dianSoloCredito?"checked ":"")+'onchange="app.setSoloCredito(this.checked)" '+ocupado+'> En la carpeta guardar <b>solo las de crédito</b> (forma de pago 2)</label>' +
     '<label class="small"><input type="checkbox" id="dian-solo-recibidos" '+(S.dianSoloRecibidos?"checked ":"")+'onchange="app.setSoloRecibidos(this.checked)" '+ocupado+'> En la carpeta guardar <b>solo las recibidas</b> (compras: donde esta empresa es el receptor)</label></div>' +
+    '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">' +
+      '<button class="btn btn-outline btn-sm" onclick="app.elegirCarpetaXml()" '+ocupado+'>Elegir carpeta…</button>' +
+      '<span class="small">'+(S.dirXmlNombre ? 'Carpeta elegida: <b>'+esc(S.dirXmlNombre)+'</b>' : 'Todavía no hay carpeta elegida (si no eliges una, se te pedirá al traer los XML). Crea una carpeta propia, por ejemplo «XML_RADIAN»: Chrome no deja usar directamente Documentos, Escritorio ni Descargas.')+'</span>' +
+    '</div>' +
+    '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">' +
+      '<input type="file" id="dian-archivo" accept=".zip,.xlsx,.xls" style="display:none" onchange="app.dianTraerDesdeArchivo(this)">' +
+      '<button class="btn btn-outline btn-sm" onclick="document.getElementById(\'dian-archivo\').click()" '+ocupado+'>Copiar XML usando un listado que ya tengo…</button>' +
+      '<span class="small">Elige el .zip (o .xlsx) de «Descarga de listados» de la DIAN. No espera a la DIAN, respeta las casillas de crédito/recibidas y las fechas (si las escribes) y <b>solo copia los XML a la carpeta</b>, sin importar nada a Cuadre. Necesita el enlace de acceso pegado arriba.</span>' +
+    '</div>' +
     '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px"><label class="small"><input type="checkbox" id="dian-notas" checked '+ocupado+'> Traer también los XML de las notas crédito y aplicarlos</label>' +
     '<button class="btn btn-outline btn-sm" onclick="app.dianTraerNotas()" '+ocupado+'>Solo traer XML de notas crédito</button></div>' +
     '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px"><label class="small"><input type="checkbox" id="dian-facturas" checked '+ocupado+'> Traer también el XML de las facturas con IVA (compras y ventas) para separar IVA 19% y 5%</label>' +
@@ -4433,7 +4442,22 @@ async function dianTraerListado(){
 async function pedirCarpetaXml(){
   if(!window.showDirectoryPicker){ alert("Este navegador no permite guardar en una carpeta. Usa Chrome o Edge en el computador."); return {cancelado:true}; }
   try{ return {h: await window.showDirectoryPicker({mode:"readwrite", id:"cuadre-xml-radian", startIn:"documents"})}; }
-  catch(err){ return {cancelado:true}; }   // canceló
+  catch(err){
+    if(err && err.name!=="AbortError") alert("No se pudo abrir el selector de carpeta: "+(err.message||err)+"\n\nChrome no deja usar directamente las carpetas Documentos, Escritorio o Descargas: crea una carpeta propia dentro (por ejemplo «XML_RADIAN») y elígela.");
+    return {cancelado:true};   // canceló
+  }
+}
+// Carpeta de destino elegida con anticipación (se reutiliza mientras no se cierre la página).
+async function elegirCarpetaXml(){
+  var pc = await pedirCarpetaXml();
+  if(pc.cancelado) return;
+  S.dirXml = pc.h; S.dirXmlNombre = pc.h.name; render();
+}
+// Traer los XML usando un listado de la DIAN que ya se descargó (Excel o .zip), sin esperar a que la DIAN lo genere.
+function dianTraerDesdeArchivo(input){
+  var f = input && input.files && input.files[0];
+  if(input) input.value = "";
+  if(f) dianTraerSoloXml(f);
 }
 async function guardarXmlEnCarpeta(dirH, archivos, subcarpeta){
   var sub = await dirH.getDirectoryHandle(subcarpeta, {create:true});
@@ -4444,29 +4468,52 @@ async function guardarXmlEnCarpeta(dirH, archivos, subcarpeta){
   }
   return n;
 }
-async function dianTraerSoloXml(){
+async function dianTraerSoloXml(archivoListado){
   var url = ((document.getElementById("dian-enlace")||{}).value || "").trim();
   var desde = ((document.getElementById("dian-desde")||{}).value || "").trim(), hasta = ((document.getElementById("dian-hasta")||{}).value || "").trim();
+  var deArchivo = !!(archivoListado && archivoListado.name);   // listado ya descargado: solo se copian los XML a la carpeta, no se importa nada a Cuadre
   if(!url){ alert("Pega primero el enlace de acceso de la DIAN."); return; }
-  if(!desde || !hasta){ alert("Elige las fechas Desde y Hasta."); return; }
-  if(desde > hasta){ alert("La fecha Desde no puede ser posterior a la fecha Hasta."); return; }
-  if((Date.parse(hasta) - Date.parse(desde)) / 86400000 > 92){ alert("El rango es muy largo. Pide como máximo 3 meses por vez."); return; }
+  if(deArchivo){
+    if((desde && !hasta) || (!desde && hasta)){ alert("Escribe las dos fechas (Desde y Hasta) o deja las dos vacías para usar todo el listado."); return; }
+    if(desde && desde > hasta){ alert("La fecha Desde no puede ser posterior a la fecha Hasta."); return; }
+    if(!S.dianGuardarXml){ alert("Marca primero «Guardar una copia de los XML en una carpeta» y elige la carpeta con el botón «Elegir carpeta…»."); return; }
+  } else {
+    if(!desde || !hasta){ alert("Elige las fechas Desde y Hasta."); return; }
+    if(desde > hasta){ alert("La fecha Desde no puede ser posterior a la fecha Hasta."); return; }
+    if((Date.parse(hasta) - Date.parse(desde)) / 86400000 > 92){ alert("El rango es muy largo. Pide como máximo 3 meses por vez."); return; }
+  }
   if(!CuadreOffline.enLinea()){ alert("Necesitas internet para traer los documentos."); return; }
   var empresa = currentEmpresa();
   if(!empresa){ alert("Elige primero la empresa."); return; }
-  var rangoTxt = fechaDMY(desde)+" a "+fechaDMY(hasta);
+  var rangoTxt = desde ? (fechaDMY(desde)+" a "+fechaDMY(hasta)) : "todo el listado";
   var guardarXml = !!S.dianGuardarXml, soloCredito = !!S.dianSoloCredito, soloRecibidos = !!S.dianSoloRecibidos, dirXml = null;
-  if(guardarXml){ var pc = await pedirCarpetaXml(); if(pc.cancelado) return; dirXml = pc.h; }   // primero la carpeta, mientras el clic está vigente
+  if(guardarXml){
+    if(S.dirXml){ dirXml = S.dirXml; }
+    else if(deArchivo){ alert("Primero pulsa «Elegir carpeta…» para decir dónde se guardan los XML."); return; }
+    else { var pc = await pedirCarpetaXml(); if(pc.cancelado) return; dirXml = pc.h; S.dirXml = pc.h; S.dirXmlNombre = pc.h.name; }   // primero la carpeta, mientras el clic está vigente
+  }
   S.dianBusy = true; S.dianDiag = ""; S.importRows = null; S.importErr = "";
-  S.dianMsg = "Pidiendo a la DIAN la lista de documentos del "+rangoTxt+" (solo para saber cuáles hay). Puede tardar hasta 2 minutos, no cierres esta ventana…"; render();
+  S.dianMsg = deArchivo ? ("Leyendo el listado «"+archivoListado.name+"»…") : ("Pidiendo a la DIAN la lista de documentos del "+rangoTxt+" (solo para saber cuáles hay). Puede tardar hasta 2 minutos, no cierres esta ventana…"); render();
   try{
-    var r = await sb.real.functions.invoke("dian-listado", {body:{url:url, desde:desde, hasta:hasta, grupo:"0"}});
-    if(r.error){ S.dianMsg = "No se pudo traer la lista: "+(await mensajeDeErrorFuncion(r.error)); S.dianBusy = false; render(); return; }
-    if(!(r.data instanceof Blob)){ S.dianMsg = "La respuesta de la DIAN no fue un archivo válido."; S.dianBusy = false; render(); return; }
-    var zip = await JSZip.loadAsync(r.data);
-    var excels = Object.keys(zip.files).filter(function(n){ return /\.xlsx?$/i.test(n) && !zip.files[n].dir; });
-    if(!excels.length){ S.dianMsg = "El archivo de la DIAN no trae ningún Excel."; S.dianBusy = false; render(); return; }
-    var wb = XLSX.read(new Uint8Array(await zip.files[excels[0]].async("arraybuffer")), {type:"array", cellDates:true});
+    var datosExcel;
+    if(deArchivo){
+      if(/\.xlsx?$/i.test(archivoListado.name)) datosExcel = await archivoListado.arrayBuffer();
+      else {
+        var zipL = await JSZip.loadAsync(archivoListado);
+        var excelsL = Object.keys(zipL.files).filter(function(n){ return /\.xlsx?$/i.test(n) && !zipL.files[n].dir; });
+        if(!excelsL.length){ S.dianMsg = "El archivo no trae ningún Excel. Elige el .zip tal como lo baja la DIAN en «Descarga de listados», o el .xlsx."; S.dianBusy = false; render(); return; }
+        datosExcel = await zipL.files[excelsL[0]].async("arraybuffer");
+      }
+    } else {
+      var r = await sb.real.functions.invoke("dian-listado", {body:{url:url, desde:desde, hasta:hasta, grupo:"0"}});
+      if(r.error){ S.dianMsg = "No se pudo traer la lista: "+(await mensajeDeErrorFuncion(r.error)); S.dianBusy = false; render(); return; }
+      if(!(r.data instanceof Blob)){ S.dianMsg = "La respuesta de la DIAN no fue un archivo válido."; S.dianBusy = false; render(); return; }
+      var zip = await JSZip.loadAsync(r.data);
+      var excels = Object.keys(zip.files).filter(function(n){ return /\.xlsx?$/i.test(n) && !zip.files[n].dir; });
+      if(!excels.length){ S.dianMsg = "El archivo de la DIAN no trae ningún Excel."; S.dianBusy = false; render(); return; }
+      datosExcel = await zip.files[excels[0]].async("arraybuffer");
+    }
+    var wb = XLSX.read(new Uint8Array(datosExcel), {type:"array", cellDates:true});
     var hoja = wb.SheetNames.find(function(n){ return /^Rp_Doc/i.test(n); }) || wb.SheetNames[0];
     var filas = XLSX.utils.sheet_to_json(wb.Sheets[hoja], {defval:""});
     var guardados = {}; S.comprobantes.forEach(function(c){ if(c.cufe) guardados[String(c.cufe).trim().toLowerCase()] = 1; (c.cufes||[]).forEach(function(x){ guardados[String(x).trim().toLowerCase()] = 1; }); });
@@ -4479,6 +4526,7 @@ async function dianTraerSoloXml(){
       var estado = String(row["Estado"]||"").toLowerCase();
       if(estado.indexOf("rechaz")>=0 || estado.indexOf("anulad")>=0) return;
       if(!nitMatches(row["NIT Emisor"], empresa.nit) && !nitMatches(row["NIT Receptor"], empresa.nit)) return;
+      if(deArchivo && desde){ var fi = excelDateToISO(row["Fecha Emisión"]); if(!fi || fi < desde || fi > hasta) return; }   // con listado propio se puede acotar por fechas
       var cufe = String(row["CUFE/CUDE"]||"").trim().toLowerCase();
       if(!/^[0-9a-f]{40,128}$/.test(cufe) || vistos[cufe]) return;
       vistos[cufe] = 1; deEmpresa++;
@@ -4493,12 +4541,14 @@ async function dianTraerSoloXml(){
     // Con la copia en carpeta se bajan también los que ya estaban guardados en Cuadre (a la vista previa solo van los nuevos).
     // Con filtros (crédito / recibidas) se bajan los nuevos (para Cuadre) más los que pasan el filtro (para la carpeta), sin repetir.
     var porBajar = cudes, hayFiltro = soloCredito || soloRecibidos;
-    if(guardarXml){
+    if(deArchivo){ porBajar = hayFiltro ? filtroCudes : todosCudes; }   // listado propio: solo lo que va a la carpeta (no se importa nada a Cuadre)
+    else if(guardarXml){
       if(!hayFiltro) porBajar = todosCudes;
       else { var ya = {}; porBajar = cudes.concat(filtroCudes).filter(function(c){ if(ya[c]) return false; ya[c] = 1; return true; }); }
     }
     if(!porBajar.length){
-      S.dianMsg = deEmpresa ? "Los "+deEmpresa+" documento(s) de "+empresa.nombre+" en ese rango ya están guardados en Cuadre." : "No encontré documentos de "+empresa.nombre+" (NIT "+(empresa.nit||"sin NIT")+") en ese rango. Revisa que el enlace sea de la cuenta de la DIAN de esta empresa.";
+      S.dianMsg = deArchivo ? (deEmpresa ? "En el listado hay "+deEmpresa+" documento(s) de "+empresa.nombre+", pero ninguno cumple los filtros marcados (crédito / recibidas)." : "No encontré documentos de "+empresa.nombre+" (NIT "+(empresa.nit||"sin NIT")+") en ese listado"+(desde?" para esas fechas":"")+". Revisa que la empresa elegida en Cuadre sea la dueña del listado.")
+        : (deEmpresa ? "Los "+deEmpresa+" documento(s) de "+empresa.nombre+" en ese rango ya están guardados en Cuadre." : "No encontré documentos de "+empresa.nombre+" (NIT "+(empresa.nit||"sin NIT")+") en ese rango. Revisa que el enlace sea de la cuenta de la DIAN de esta empresa.");
       S.dianBusy = false; render(); return;
     }
     var archivos = [], fallidos = 0, diag = [], errorMsg = "";
@@ -4520,13 +4570,17 @@ async function dianTraerSoloXml(){
     var msgCarpeta = "";
     if(dirXml){
       try{
-        var subcarpeta = nombreArchivoSeguro(empresa.nit || empresa.nombre)+"_"+desde+"_a_"+hasta;
+        var subcarpeta = nombreArchivoSeguro(empresa.nit || empresa.nombre)+"_"+(desde ? desde+"_a_"+hasta : "listado_"+todayISO());
         var paraCarpeta = hayFiltro ? archivos.filter(function(f){ return filtroSet[f.name.replace(/\.xml$/i,"").toLowerCase()]; }) : archivos;
         var nGuardados = await guardarXmlEnCarpeta(dirXml, paraCarpeta, subcarpeta);
         msgCarpeta = " · "+nGuardados+" XML"+(soloCredito?" de crédito":"")+(soloRecibidos?" recibidos":"")+" copiados en la carpeta elegida (subcarpeta "+subcarpeta+")";
       }catch(errCarpeta){ msgCarpeta = " · NO se pudo copiar a la carpeta: "+(errCarpeta && errCarpeta.message || errCarpeta); }
     }
-    var paraImportar = archivos.filter(function(f){ return !guardados[f.name.replace(/\.xml$/i,"").toLowerCase()]; });
+    var paraImportar = deArchivo ? [] : archivos.filter(function(f){ return !guardados[f.name.replace(/\.xml$/i,"").toLowerCase()]; });
+    if(deArchivo){
+      S.dianMsg = archivos.length+" XML descargados de "+porBajar.length+(fallidos?(" · "+fallidos+" no se pudieron bajar"):"")+(errorMsg?(" · se detuvo: "+errorMsg):"")+msgCarpeta+". No se importó nada a Cuadre: solo se copiaron los XML a la carpeta.";
+      render(); return;
+    }
     S.dianMsg = archivos.length+" XML descargados de "+porBajar.length+(yaGuardados?(" ("+yaGuardados+" ya estaban guardados en Cuadre)"):"")+(fallidos?(" · "+fallidos+" no se pudieron bajar"):"")+(errorMsg?(" · se detuvo: "+errorMsg):"")+msgCarpeta+(paraImportar.length?". Armando los comprobantes desde los XML…":"."); render();
     if(paraImportar.length) await importarDesdeXml(paraImportar);
     S.dianMsg = archivos.length+" XML descargados de la DIAN"+(fallidos?(" ("+fallidos+" no se pudieron bajar)"):"")+(errorMsg?(" · se detuvo: "+errorMsg):"")+msgCarpeta+(paraImportar.length?". Revisa la vista previa de abajo antes de importar.":". No hay documentos nuevos para importar en Cuadre.");
@@ -5154,6 +5208,8 @@ window.app = {
   dianTraerFacturas: function(){ dianTraerFacturas(); },
   dianTraerSoloXml: function(){ dianTraerSoloXml(); },
   setGuardarXml: function(v){ S.dianGuardarXml = !!v; },
+  elegirCarpetaXml: elegirCarpetaXml,
+  dianTraerDesdeArchivo: dianTraerDesdeArchivo,
   setSoloCredito: function(v){ S.dianSoloCredito = !!v; },
   setSoloRecibidos: function(v){ S.dianSoloRecibidos = !!v; },
   dianRevisarGuardadas: dianRevisarGuardadas,
