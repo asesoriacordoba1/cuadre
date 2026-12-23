@@ -4176,38 +4176,48 @@ function importThHTML(label, key, claseExtra){
 /* ---------- conexión con el portal de la DIAN (prueba) ---------- */
 function dianConectarCardHTML(){
   var ocupado = S.dianBusy ? "disabled" : "";
+  var msgComp = (S.dianMsg && S.dianOrigen !== "radian") ? '<div class="small" style="margin-top:10px">'+esc(S.dianMsg)+'</div>' : '';
+  var msgRadian = (S.dianMsg && S.dianOrigen === "radian") ? '<div class="small" style="margin-top:10px">'+esc(S.dianMsg)+'</div>' : '';
+  var diagComp = (S.dianDiag && S.dianOrigen !== "radian") ? '<div class="small" style="margin-top:8px">Detalle técnico (cópialo y envíaselo a Claude si hace falta):</div><textarea readonly style="width:100%;height:160px;font-family:var(--mono,monospace);font-size:12px;margin-top:4px" onclick="this.select()">'+esc(S.dianDiag)+'</textarea>' : '';
+  var diagRadian = (S.dianDiag && S.dianOrigen === "radian") ? '<div class="small" style="margin-top:8px">Detalle técnico (cópialo y envíaselo a Claude si hace falta):</div><textarea readonly style="width:100%;height:160px;font-family:var(--mono,monospace);font-size:12px;margin-top:4px" onclick="this.select()">'+esc(S.dianDiag)+'</textarea>' : '';
   return '<div class="card card-pad" style="margin-top:16px">' +
-    '<div class="section-title">Traer el listado directo desde la DIAN</div>' +
+    '<div class="section-title">Traer el listado directo desde la DIAN (comprobantes)</div>' +
     '<p class="small" style="margin-bottom:10px">Pega el enlace de acceso que te envía la DIAN al correo (el que empieza por <b>catalogo-vpfe.dian.gov.co/User/AuthToken</b>), elige el mes y Cuadre pide el listado a la DIAN, lo descarga y lo abre en la vista previa de abajo, igual que si hubieras subido el Excel. <b>Todavía no guarda nada</b>: tú revisas y confirmas. El enlace de la DIAN vale 60 minutos: puedes usar el mismo para traer varios meses seguidos. Cuadre no lo guarda.</p>' +
     '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input id="dian-enlace" style="flex:1;min-width:280px" placeholder="https://catalogo-vpfe.dian.gov.co/User/AuthToken?pk=...&rk=...&token=..." '+ocupado+'>' +
     '<label class="small">Desde <input type="date" id="dian-desde" '+ocupado+'></label><label class="small">Hasta <input type="date" id="dian-hasta" '+ocupado+'></label>' +
     '<button class="btn btn-sm" onclick="app.dianTraerSoloXml()" '+ocupado+'>'+(S.dianBusy?"Trabajando…":"Traer con XML (recomendado)")+'</button>' +
     '<button class="btn btn-outline btn-sm" onclick="app.dianTraerListado()" '+ocupado+'>Traer listado</button></div>' +
     '<p class="small" style="margin-top:8px"><b>Traer con XML</b>: Cuadre usa la lista de la DIAN solo para saber qué documentos hay (los que ya están guardados no se vuelven a pedir), baja el XML de cada uno y arma los comprobantes únicamente con los XML (IVA al 19% y al 5%, retenciones). <b>Traer listado</b> usa los montos del Excel de la DIAN, que no trae tarifas ni retenciones.</p>' +
-    '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px"><label class="small"><input type="checkbox" id="dian-guardar-xml" '+(S.dianGuardarXml?"checked ":"")+'onchange="app.setGuardarXml(this.checked)" '+ocupado+'> <b>Guardar una copia de los XML en una carpeta</b> (para cargarlos en World Office / RADIAN). Te pedirá la carpeta al pulsar «Traer con XML» y guarda también los que ya estaban guardados en Cuadre.</label>' +
-    '<label class="small"><input type="checkbox" id="dian-solo-credito" '+(S.dianSoloCredito?"checked ":"")+'onchange="app.setSoloCredito(this.checked)" '+ocupado+'> En la carpeta guardar <b>solo las de crédito</b> (forma de pago 2)</label>' +
-    '<label class="small"><input type="checkbox" id="dian-solo-recibidos" '+(S.dianSoloRecibidos?"checked ":"")+'onchange="app.setSoloRecibidos(this.checked)" '+ocupado+'> En la carpeta guardar <b>solo las recibidas</b> (compras: donde esta empresa es el receptor)</label></div>' +
-    '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">' +
-      '<button class="btn btn-outline btn-sm" onclick="app.elegirCarpetaXml()" '+ocupado+'>Elegir carpeta…</button>' +
-      '<span class="small">'+(S.dirXmlNombre ? 'Carpeta elegida: <b>'+esc(S.dirXmlNombre)+'</b>' : 'Todavía no hay carpeta elegida (si no eliges una, se te pedirá al traer los XML). Crea una carpeta propia, por ejemplo «XML_RADIAN»: Chrome no deja usar directamente Documentos, Escritorio ni Descargas.')+'</span>' +
-    '</div>' +
-    '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">' +
-      '<input type="file" id="dian-archivo" accept=".zip,.xlsx,.xls" style="display:none" onchange="app.dianTraerDesdeArchivo(this)">' +
-      '<button class="btn btn-outline btn-sm" onclick="document.getElementById(\'dian-archivo\').click()" '+ocupado+'>Copiar XML usando un listado que ya tengo…</button>' +
-      '<span class="small">Elige el .zip (o .xlsx) de «Descarga de listados» de la DIAN. No espera a la DIAN, respeta las casillas de crédito/recibidas y las fechas (si las escribes) y <b>solo copia los XML a la carpeta</b>, sin importar nada a Cuadre. Necesita el enlace de acceso pegado arriba.</span>' +
-    '</div>' +
     '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px"><label class="small"><input type="checkbox" id="dian-notas" checked '+ocupado+'> Traer también los XML de las notas crédito y aplicarlos</label>' +
     '<button class="btn btn-outline btn-sm" onclick="app.dianTraerNotas()" '+ocupado+'>Solo traer XML de notas crédito</button></div>' +
     '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px"><label class="small"><input type="checkbox" id="dian-facturas" checked '+ocupado+'> Traer también el XML de las facturas con IVA (compras y ventas) para separar IVA 19% y 5%</label>' +
     '<button class="btn btn-outline btn-sm" onclick="app.dianTraerFacturas()" '+ocupado+'>Solo traer XML de facturas</button></div>' +
-    (S.dianMsg ? '<div class="small" style="margin-top:10px">'+esc(S.dianMsg)+'</div>' : '') +
-    (S.dianDiag ? '<div class="small" style="margin-top:8px">Detalle técnico (cópialo y envíaselo a Claude si hace falta):</div><textarea readonly style="width:100%;height:160px;font-family:var(--mono,monospace);font-size:12px;margin-top:4px" onclick="this.select()">'+esc(S.dianDiag)+'</textarea>' : '') +
+    msgComp + diagComp +
     '<details style="margin-top:14px"><summary class="small" style="cursor:pointer">Prueba técnica (avanzado)</summary>' +
       '<p class="small" style="margin:8px 0">Comprueba la conexión y, si escribes fechas, pide un listado corto para ver la respuesta de la DIAN. Usa el mismo enlace del campo de arriba.</p>' +
       '<div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><label class="small">Desde <input type="date" id="dian-t-desde" '+ocupado+'></label><label class="small">Hasta <input type="date" id="dian-t-hasta" '+ocupado+'></label>' +
       '<button class="btn btn-outline btn-sm" onclick="app.dianProbar()" '+ocupado+'>Probar conexión</button></div>' +
       (S.dianResultado ? '<div class="small" style="margin-top:10px">Resultado:</div><textarea readonly style="width:100%;height:220px;font-family:var(--mono,monospace);font-size:12px;margin-top:4px" onclick="this.select()">'+esc(S.dianResultado)+'</textarea>' : '') +
     '</details>' +
+  '</div>' +
+  '<div class="card card-pad" style="margin-top:16px">' +
+    '<div class="section-title">Copiar XML a una carpeta para RADIAN / World Office</div>' +
+    '<p class="small" style="margin-bottom:10px">Es independiente de la sección de arriba: <b>no importa nada a Cuadre</b>. Pega el enlace de acceso de la DIAN, elige la carpeta y el listado de la DIAN que ya descargaste («Descarga de listados», .zip o .xlsx). Cuadre baja el XML de cada documento y lo guarda en la carpeta. El enlace vale 60 minutos y no se guarda.</p>' +
+    '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input id="radian-enlace" style="flex:1;min-width:280px" placeholder="https://catalogo-vpfe.dian.gov.co/User/AuthToken?pk=...&rk=...&token=..." '+ocupado+'>' +
+    '<label class="small">Desde <input type="date" id="radian-desde" '+ocupado+'></label><label class="small">Hasta <input type="date" id="radian-hasta" '+ocupado+'></label></div>' +
+    '<div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:8px">' +
+    '<label class="small"><input type="checkbox" id="dian-solo-credito" '+(S.dianSoloCredito?"checked ":"")+'onchange="app.setSoloCredito(this.checked)" '+ocupado+'> Guardar <b>solo las de crédito</b> (forma de pago 2)</label>' +
+    '<label class="small"><input type="checkbox" id="dian-solo-recibidos" '+(S.dianSoloRecibidos?"checked ":"")+'onchange="app.setSoloRecibidos(this.checked)" '+ocupado+'> Guardar <b>solo las recibidas</b> (compras: donde esta empresa es el receptor)</label></div>' +
+    '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">' +
+      '<button class="btn btn-outline btn-sm" onclick="app.elegirCarpetaXml()" '+ocupado+'>Elegir carpeta…</button>' +
+      '<span class="small">'+(S.dirXmlNombre ? 'Carpeta elegida: <b>'+esc(S.dirXmlNombre)+'</b>' : 'Todavía no hay carpeta elegida. Crea una carpeta propia, por ejemplo «XML_RADIAN»: Chrome no deja usar directamente Documentos, Escritorio ni Descargas.')+'</span>' +
+    '</div>' +
+    '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:8px">' +
+      '<input type="file" id="dian-archivo" accept=".zip,.xlsx,.xls" style="display:none" onchange="app.dianTraerDesdeArchivo(this)">' +
+      '<button class="btn btn-sm" onclick="document.getElementById(\'dian-archivo\').click()" '+ocupado+'>'+(S.dianBusy?"Trabajando…":"Copiar XML usando un listado que ya tengo…")+'</button>' +
+      '<span class="small">Las fechas son opcionales: vacías usa todo el listado.</span>' +
+    '</div>' +
+    msgRadian + diagRadian +
   '</div>';
 }
 async function mensajeDeErrorFuncion(err){
@@ -4469,14 +4479,15 @@ async function guardarXmlEnCarpeta(dirH, archivos, subcarpeta){
   return n;
 }
 async function dianTraerSoloXml(archivoListado){
-  var url = ((document.getElementById("dian-enlace")||{}).value || "").trim();
-  var desde = ((document.getElementById("dian-desde")||{}).value || "").trim(), hasta = ((document.getElementById("dian-hasta")||{}).value || "").trim();
-  var deArchivo = !!(archivoListado && archivoListado.name);   // listado ya descargado: solo se copian los XML a la carpeta, no se importa nada a Cuadre
+  var deArchivo = !!(archivoListado && archivoListado.name);
+  var pref = deArchivo ? "radian" : "dian";   // la tarjeta de RADIAN tiene sus propios campos
+  if(deArchivo) S.dianOrigen = "radian";
+  var url = ((document.getElementById(pref+"-enlace")||{}).value || "").trim();
+  var desde = ((document.getElementById(pref+"-desde")||{}).value || "").trim(), hasta = ((document.getElementById(pref+"-hasta")||{}).value || "").trim();   // listado ya descargado: solo se copian los XML a la carpeta, no se importa nada a Cuadre
   if(!url){ alert("Pega primero el enlace de acceso de la DIAN."); return; }
   if(deArchivo){
     if((desde && !hasta) || (!desde && hasta)){ alert("Escribe las dos fechas (Desde y Hasta) o deja las dos vacías para usar todo el listado."); return; }
     if(desde && desde > hasta){ alert("La fecha Desde no puede ser posterior a la fecha Hasta."); return; }
-    if(!S.dianGuardarXml){ alert("Marca primero «Guardar una copia de los XML en una carpeta» y elige la carpeta con el botón «Elegir carpeta…»."); return; }
   } else {
     if(!desde || !hasta){ alert("Elige las fechas Desde y Hasta."); return; }
     if(desde > hasta){ alert("La fecha Desde no puede ser posterior a la fecha Hasta."); return; }
@@ -4486,7 +4497,7 @@ async function dianTraerSoloXml(archivoListado){
   var empresa = currentEmpresa();
   if(!empresa){ alert("Elige primero la empresa."); return; }
   var rangoTxt = desde ? (fechaDMY(desde)+" a "+fechaDMY(hasta)) : "todo el listado";
-  var guardarXml = !!S.dianGuardarXml, soloCredito = !!S.dianSoloCredito, soloRecibidos = !!S.dianSoloRecibidos, dirXml = null;
+  var guardarXml = deArchivo, soloCredito = !!S.dianSoloCredito, soloRecibidos = !!S.dianSoloRecibidos, dirXml = null;
   if(guardarXml){
     if(S.dirXml){ dirXml = S.dirXml; }
     else if(deArchivo){ alert("Primero pulsa «Elegir carpeta…» para decir dónde se guardan los XML."); return; }
@@ -5202,11 +5213,11 @@ window.app = {
   guardarCopia: descargarParaSinConexion,
   respaldoCompleto: respaldoCompleto,
   respaldoExcel: respaldoExcel,
-  dianProbar: dianProbar,
-  dianTraerListado: dianTraerListado,
-  dianTraerNotas: function(){ dianTraerNotas(); },
-  dianTraerFacturas: function(){ dianTraerFacturas(); },
-  dianTraerSoloXml: function(){ dianTraerSoloXml(); },
+  dianProbar: function(){ S.dianOrigen='comp'; return dianProbar(); },
+  dianTraerListado: function(){ S.dianOrigen='comp'; return dianTraerListado(); },
+  dianTraerNotas: function(){ S.dianOrigen='comp'; dianTraerNotas(); },
+  dianTraerFacturas: function(){ S.dianOrigen='comp'; dianTraerFacturas(); },
+  dianTraerSoloXml: function(){ S.dianOrigen='comp'; dianTraerSoloXml(); },
   setGuardarXml: function(v){ S.dianGuardarXml = !!v; },
   elegirCarpetaXml: elegirCarpetaXml,
   dianTraerDesdeArchivo: dianTraerDesdeArchivo,
