@@ -4532,11 +4532,15 @@ async function dianTraerSoloXml(archivoListado){
       S.dianMsg = "El listado de la DIAN no trae la columna «Forma de Pago»: no se puede filtrar por crédito. Desmarca «solo las de crédito» e inténtalo de nuevo.";
       S.dianBusy = false; render(); return;
     }
-    var vistos = {}, cudes = [], todosCudes = [], filtroCudes = [], filtroSet = {}, deEmpresa = 0, yaGuardados = 0;
+    var vistos = {}, cudes = [], todosCudes = [], filtroCudes = [], filtroSet = {}, deEmpresa = 0, yaGuardados = 0, omitidosNoFactura = 0;
     filas.forEach(function(row){
       var estado = String(row["Estado"]||"").toLowerCase();
       if(estado.indexOf("rechaz")>=0 || estado.indexOf("anulad")>=0) return;
       if(!nitMatches(row["NIT Emisor"], empresa.nit) && !nitMatches(row["NIT Receptor"], empresa.nit)) return;
+      if(deArchivo){   // el acuse de recibo de RADIAN solo aplica a facturas: se descartan notas crédito/débito, documentos soporte, etc.
+        var tipoD = String(row["Tipo de documento"]||"").trim();
+        if(tipoD && !/factura/i.test(tipoD)){ omitidosNoFactura++; return; }
+      }
       if(deArchivo && desde){ var fi = excelDateToISO(row["Fecha Emisión"]); if(!fi || fi < desde || fi > hasta) return; }   // con listado propio se puede acotar por fechas
       var cufe = String(row["CUFE/CUDE"]||"").trim().toLowerCase();
       if(!/^[0-9a-f]{40,128}$/.test(cufe) || vistos[cufe]) return;
@@ -4589,7 +4593,7 @@ async function dianTraerSoloXml(archivoListado){
     }
     var paraImportar = deArchivo ? [] : archivos.filter(function(f){ return !guardados[f.name.replace(/\.xml$/i,"").toLowerCase()]; });
     if(deArchivo){
-      S.dianMsg = archivos.length+" XML descargados de "+porBajar.length+(fallidos?(" · "+fallidos+" no se pudieron bajar"):"")+(errorMsg?(" · se detuvo: "+errorMsg):"")+msgCarpeta+". No se importó nada a Cuadre: solo se copiaron los XML a la carpeta.";
+      S.dianMsg = archivos.length+" XML descargados de "+porBajar.length+(fallidos?(" · "+fallidos+" no se pudieron bajar"):"")+(errorMsg?(" · se detuvo: "+errorMsg):"")+msgCarpeta+(omitidosNoFactura?(" · "+omitidosNoFactura+" documento(s) que no son factura (notas crédito/débito, documentos soporte…) se omitieron: no llevan acuse de recibo"):"")+". No se importó nada a Cuadre: solo se copiaron los XML a la carpeta.";
       render(); return;
     }
     S.dianMsg = archivos.length+" XML descargados de "+porBajar.length+(yaGuardados?(" ("+yaGuardados+" ya estaban guardados en Cuadre)"):"")+(fallidos?(" · "+fallidos+" no se pudieron bajar"):"")+(errorMsg?(" · se detuvo: "+errorMsg):"")+msgCarpeta+(paraImportar.length?". Armando los comprobantes desde los XML…":"."); render();
