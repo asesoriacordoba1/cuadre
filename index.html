@@ -2606,7 +2606,7 @@ function handleImportFile(file){
       var ws = wb.Sheets[sheetName];
       var json = XLSX.utils.sheet_to_json(ws, {defval:""});
       var empresa = currentEmpresa();
-      var existingCufes = {}; S.comprobantes.forEach(function(c){ if(c.cufe) existingCufes[c.cufe]=true; });
+      var existingCufes = {}; S.comprobantes.forEach(function(c){ if(c.cufe) existingCufes[c.cufe]=true; (c.cufes||[]).forEach(function(x){ existingCufes[x]=true; }); });
       var seenInFile = {};
       var drafts=[];
       var skippedFecha=0, sampleFecha=null;
@@ -2651,7 +2651,7 @@ async function importarDesdeXml(files){
       if(vistos[d.cude]) return;
       vistos[d.cude] = true; docs.push(d);
     });
-    var existingCufes = {}; S.comprobantes.forEach(function(c){ if(c.cufe) existingCufes[c.cufe]=true; });
+    var existingCufes = {}; S.comprobantes.forEach(function(c){ if(c.cufe) existingCufes[c.cufe]=true; (c.cufes||[]).forEach(function(x){ existingCufes[x]=true; }); });
     var proveedores = S.terceros.filter(function(t){ return t.tipo==="proveedor" && t.identificacion; });
     var drafts = [], ajenas = 0, sinFecha = 0, notas = 0, con5 = 0, otraTarifa = [];
     docs.forEach(function(doc){
@@ -2715,6 +2715,24 @@ function datosTerceroDesdeDian(nombre, nit){
   else if(p.length===1){ d.primer_nombre=p[0]; }
   return d;
 }
+// Venta a consumidor final: NIT formado solo por "2" (222222222222, 22222222...) o sin NIT con nombre "consumidor final".
+function esVentaConsumidorFinal(r){
+  if(!r || !r.esVenta || r.esNC || r.esND || r.tipo!=="FV") return false;
+  var n = normNit(r.tercIdent||"");
+  return /^2+$/.test(n) || (!n && /consumidor\s+final/i.test(r.tercNombre||""));
+}
+// Suma líneas contables por cuenta y tercero (débito y crédito por separado), redondeado a 2 decimales.
+function mergeLineasPorCuenta(a, b){
+  var mapa = {};
+  (a||[]).concat(b||[]).forEach(function(l){
+    var k = (l.cuenta||"")+"|"+(l.tercero||"");
+    var det = String(l.detalle||"").replace(/\s+[A-Z]{1,8}[0-9]+(?=\s*(\(.*\))?$)/, "").trim();
+    if(!mapa[k]) mapa[k] = {cuenta:l.cuenta, debito:0, credito:0, detalle:det, tercero:l.tercero||""};
+    mapa[k].debito += Number(l.debito)||0; mapa[k].credito += Number(l.credito)||0;
+  });
+  return Object.keys(mapa).sort().map(function(k){ var x = mapa[k]; x.debito = Math.round(x.debito*100)/100; x.credito = Math.round(x.credito*100)/100; return x; })
+    .filter(function(x){ return x.debito!==0 || x.credito!==0; });
+}
 async function confirmImport(){
   if(S.importBusy) return; // ya hay una importación en curso: no se permite iniciar otra
   var rows = (S.importRows||[]).filter(function(r){return r.include && r.debeCuadra;});
@@ -2757,6 +2775,30 @@ async function confirmImport(){
     var tot = totalsOf(r.lineas);
     return {empresa_id:empresaId, numero:null, tipo:r.tipo, fecha:r.fecha, periodo:periodo, descripcion:r.descripcion, lineas:r.lineas, total_debito:tot.d, total_credito:tot.c, estado:"contabilizado", cufe:r.cufe||null, tercero_nit:normNit(r.tercIdent||"")||null};
   });
+  // Ventas a CONSUMIDOR FINAL: un solo comprobante por día (las demás ventas siguen una por factura).
+  // El comprobante del día se identifica con cufe "CF-AAAA-MM-DD" y guarda en "cufes" los CUFE de los documentos que incluye.
+  var nDocumentos = toInsert.length, nAgrupadas = 0, nActualizados = 0, porActualizar = [];
+  (function(){
+    var otros = [], porDia = {};
+    toInsert.forEach(function(row, i){
+      if(!esVentaConsumidorFinal(rows[i])){ otros.push(row); return; }
+      (porDia[row.fecha] = porDia[row.fecha] || []).push(row);
+    });
+    Object.keys(porDia).sort().forEach(function(fecha){
+      var grupo = porDia[fecha], clave = "CF-"+fecha;
+      var existente = S.comprobantes.find(function(c){ return c.cufe===clave; });
+      var lineas = mergeLineasPorCuenta(existente ? existente.lineas : [], [].concat.apply([], grupo.map(function(g){ return g.lineas; })));
+      var cufesNuevos = grupo.map(function(g){ return g.cufe; }).filter(Boolean);
+      var cufes = (existente && existente.cufes ? existente.cufes : []).concat(cufesNuevos);
+      var nDocs = cufes.length || grupo.length;
+      var tot = totalsOf(lineas);
+      var datos = {descripcion:"Venta - CONSUMIDOR FINAL "+fecha.split("-").reverse().join("-")+" ("+nDocs+" documentos)", lineas:lineas, total_debito:tot.d, total_credito:tot.c, cufes:cufes};
+      nAgrupadas += grupo.length;
+      if(existente){ porActualizar.push({numero:existente.numero, datos:datos, ref:existente}); nActualizados++; }
+      else otros.push({empresa_id:empresaId, numero:null, tipo:"FV", fecha:fecha, periodo:fecha.slice(0,7), descripcion:datos.descripcion, lineas:lineas, total_debito:tot.d, total_credito:tot.c, estado:"contabilizado", cufe:clave, tercero_nit:"222222222222", cufes:cufes});
+    });
+    toInsert = otros;
+  })();
   // Numera desde el ultimo consecutivo que hay en la base de datos, a partir de la posicion indicada.
   async function numerar(desde){
     var counters = {};
@@ -2788,11 +2830,24 @@ async function confirmImport(){
     S.importProgress = {done:done, total:toInsert.length};
     render();
   }
+  // Días de consumidor final que ya tenían comprobante: se le suman los documentos nuevos.
+  for(var u=0; u<porActualizar.length; u++){
+    var pu = porActualizar[u];
+    var resU = await sb.from("comprobantes").update(pu.datos).eq("empresa_id", empresaId).eq("numero", pu.numero);
+    if(resU.error){
+      S.importBusy=false; render();
+      alert("Se guardaron los comprobantes nuevos, pero no se pudo sumar un día de consumidor final al comprobante "+pu.numero+": "+resU.error.message+". Revisa ese día antes de volver a importar.");
+      return;
+    }
+    Object.assign(pu.ref, pu.datos);
+  }
   S.importBusy=false; S.importProgress=null;
-  var n=toInsert.length;
+  var n=nDocumentos;
   S.importRows=null; S.importFileName="";
   render();
-  var msg = "Se importaron "+n+" comprobantes.";
+  var msg = "Se importaron "+n+" documentos";
+  if(nAgrupadas) msg += " ("+nAgrupadas+" ventas a consumidor final quedaron agrupadas por día: "+toInsert.filter(function(t){ return /^CF-/.test(t.cufe||""); }).length+" comprobante(s) nuevo(s) y "+nActualizados+" día(s) actualizado(s))";
+  msg += ".";
   if(nuevosClientes||nuevosOtros) msg += " Se registraron "+(nuevosClientes+nuevosOtros)+" terceros nuevos en Terceros ("+nuevosClientes+" como Cliente, "+nuevosOtros+" como Otro/Diversos) — revísalos y reclasifícalos si hace falta.";
   msg += " Revísalos en la pestaña Comprobantes (las compras traen una cuenta de gasto genérica que puedes reclasificar).";
   alert(msg);
@@ -4414,7 +4469,7 @@ async function dianTraerSoloXml(){
     var wb = XLSX.read(new Uint8Array(await zip.files[excels[0]].async("arraybuffer")), {type:"array", cellDates:true});
     var hoja = wb.SheetNames.find(function(n){ return /^Rp_Doc/i.test(n); }) || wb.SheetNames[0];
     var filas = XLSX.utils.sheet_to_json(wb.Sheets[hoja], {defval:""});
-    var guardados = {}; S.comprobantes.forEach(function(c){ if(c.cufe) guardados[String(c.cufe).trim().toLowerCase()] = 1; });
+    var guardados = {}; S.comprobantes.forEach(function(c){ if(c.cufe) guardados[String(c.cufe).trim().toLowerCase()] = 1; (c.cufes||[]).forEach(function(x){ guardados[String(x).trim().toLowerCase()] = 1; }); });
     if(guardarXml && soloCredito && filas.length && !Object.prototype.hasOwnProperty.call(filas[0], "Forma de Pago")){
       S.dianMsg = "El listado de la DIAN no trae la columna «Forma de Pago»: no se puede filtrar por crédito. Desmarca «solo las de crédito» e inténtalo de nuevo.";
       S.dianBusy = false; render(); return;
