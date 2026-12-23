@@ -1,7 +1,7 @@
-/* Service worker de Cuadre: deja abrir la aplicación sin internet.
- * Guarda una copia de la página y de las librerías. Los datos (Supabase) NO pasan por aquí:
+﻿/* Service worker de Cuadre: deja abrir la aplicaciÃ³n sin internet.
+ * Guarda una copia de la pÃ¡gina y de las librerÃ­as. Los datos (Supabase) NO pasan por aquÃ­:
  * de eso se encarga offline.js con la copia local de la base. */
-var VERSION = "cuadre-shell-v2";
+var VERSION = "cuadre-shell-v3";
 var CDN = ["cdn.jsdelivr.net", "fonts.googleapis.com", "fonts.gstatic.com"];
 var SHELL = ["./", "./index.html", "./offline.js", "./formato_excel.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
@@ -29,8 +29,8 @@ function guardar(req, resp){
   return resp;
 }
 
-// Páginas propias: primero la red (para tomar siempre la versión nueva), pero si no responde
-// en 4 segundos o falla, se usa la última copia guardada.
+// PÃ¡ginas propias: primero la red (para tomar siempre la versiÃ³n nueva), pero si no responde
+// en 4 segundos o falla, se usa la Ãºltima copia guardada.
 function redPrimero(req){
   var red = fetch(req).then(function(r){ return guardar(req, r); });
   var limite = new Promise(function(_, rej){ setTimeout(function(){ rej(new Error("tiempo")); }, 4000); });
@@ -43,7 +43,7 @@ function redPrimero(req){
   });
 }
 
-// Librerías externas (versiones fijas): primero la copia guardada.
+// LibrerÃ­as externas (versiones fijas): primero la copia guardada.
 function copiaPrimero(req){
   return caches.match(req).then(function(hit){
     if(hit) return hit;
